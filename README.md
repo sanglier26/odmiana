@@ -14,7 +14,7 @@ Application pour apprendre la conjugaison polonaise, pensée pour les francophon
 - **aspect** : trouver le partenaire d'aspect, et choisir l'aspect dans 55 phrases en contexte
 - **personnes** : ja, ty, on/ona, my, wy, oni/one et la politesse : Pan, Pani, Państwo, Panie
 - **genre** masculin / féminin / mixte (passé, conditionnel, participes)
-- **rection** de chaque verbe (czekać **na** + acc., szukać + gén.…), **prononciation** (voix polonaise de l'appareil)
+- **rection** de chaque verbe (czekać **na** + acc., szukać + gén.…)
 - boutons ą ć ę ł ń ó ś ź ż, indices, explications des erreurs (diacritiques, genre, aspect, auxiliaire manquant)
 - onglet **Apprendre**, listes de verbes personnelles, sessions avec barre de progression, sauvegarde / transfert des progrès
 
