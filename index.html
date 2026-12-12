@@ -1787,29 +1787,84 @@ function activePool() {
   if (activeTenses().includes("ctx")) for (const k of ctxTasks(new Set(activeVerbs()))) if (!store.excl[k]) pool.push(k);
   return pool;
 }
+/* Losowanie zrównoważone : chaque temps reçoit à peu près la même part de la session,
+   à l'intérieur d'un temps chaque personne, à l'intérieur d'une personne chaque genre (tour à tour) ;
+   dans chaque case : d'abord les révisions (max. 20 %), puis les formes jamais vues / vues il y a longtemps,
+   avec un plafond par verbe pour la variété. */
+function balancedPick(pool, L) {
+  const ts = k => (k in store.seen ? store.seen[k] : -1);
+  const tree = new Map();   // temps → personne → genre → [tâches]
+  for (const k of pool) {
+    const it = parseKey(k);
+    const pk = it.t === "ctx" ? "ctx" : String(it.p), gk = it.g || "-";
+    if (!tree.has(it.t)) tree.set(it.t, new Map());
+    const P = tree.get(it.t);
+    if (!P.has(pk)) P.set(pk, new Map());
+    const G = P.get(pk);
+    if (!G.has(gk)) G.set(gk, []);
+    G.get(gk).push({ k, rev: store.err[k] > 0, s: ts(k), r: Math.random(), v: verbOf(k) });
+  }
+  const verbs = new Set(pool.map(verbOf));
+  const cap = Math.max(1, Math.ceil(L / verbs.size));
+  const revCap = Math.min(10, Math.ceil(L * 0.2));
+  const perVerb = {}, chosen = [];
+  let revN = 0;
+  // meilleure tâche d'une case, en relâchant les contraintes si besoin
+  function take(arr) {
+    if (!arr.length) return null;
+    arr.sort((a, b) => (b.rev - a.rev) || (a.s - b.s) || (a.r - b.r));
+    const vOk = x => (perVerb[x.v] || 0) < cap, rOk = x => !x.rev || revN < revCap;
+    let i = arr.findIndex(x => vOk(x) && rOk(x));
+    if (i < 0) i = arr.findIndex(vOk);
+    if (i < 0) i = 0;
+    const x = arr.splice(i, 1)[0];
+    if (x.rev) revN++;
+    perVerb[x.v] = (perVerb[x.v] || 0) + 1;
+    return x.k;
+  }
+  // tour à tour sur les temps ; dans un temps : la personne la moins servie jusqu'ici, puis le genre le moins servi
+  const pc = {}, gc = {};
+  const least = (keys, cnt) => { let best = [], m = Infinity; for (const k of keys) { const c = cnt[k] || 0; if (c < m) { m = c; best = [k]; } else if (c === m) best.push(k); } return best[Math.floor(Math.random() * best.length)]; };
+  let live = shuffle([...tree.keys()]);
+  while (chosen.length < L && live.length) {
+    for (const t of live.slice()) {
+      if (chosen.length >= L) break;
+      const P = tree.get(t);
+      let got = null;
+      while (!got && P.size) {
+        const pk = least([...P.keys()], pc), G = P.get(pk);
+        while (!got && G.size) {
+          const gk = least([...G.keys()], gc);
+          got = take(G.get(gk));
+          if (got) { if (gk !== "-") gc[gk] = (gc[gk] || 0) + 1; }
+          else G.delete(gk);
+        }
+        if (got) { if (pk !== "ctx" && pk !== String(NONE)) pc[pk] = (pc[pk] || 0) + 1; }
+        else P.delete(pk);
+      }
+      if (got) chosen.push(got); else live = live.filter(x => x !== t);
+    }
+  }
+  return chosen;
+}
+// ordre : pas le même verbe dans les 2 tâches précédentes, pas le même temps deux fois de suite (si possible)
+function spreadDeck(keys) {
+  const out = [], rem = keys.slice();
+  const tOf = k => parseKey(k).t;
+  while (rem.length) {
+    const recent = out.slice(-2).map(verbOf), lastT = out.length ? tOf(out[out.length - 1]) : null;
+    let i = rem.findIndex(k => !recent.includes(verbOf(k)) && tOf(k) !== lastT);
+    if (i < 0) i = rem.findIndex(k => !recent.includes(verbOf(k)));
+    if (i < 0) i = 0;
+    out.push(rem.splice(i, 1)[0]);
+  }
+  return out;
+}
 function buildSession() {
   const pool = activePool();
   const L = settings.sessionLen === "all" ? pool.length : Math.min(pool.length, settings.sessionLen);
-  let chosen;
-  if (L >= pool.length) chosen = pool.slice();
-  else {
-    const ts = k => (k in store.seen ? store.seen[k] : -1);
-    const rev = pool.filter(k => store.err[k] > 0).sort((a, b) => ts(a) - ts(b)).slice(0, Math.min(10, Math.ceil(L * 0.2)));
-    const revSet = new Set(rev);
-    const rest = pool.filter(k => !revSet.has(k)).map(k => ({ k, s: ts(k), r: Math.random() })).sort((a, b) => a.s - b.s || a.r - b.r);
-    const cap = Math.max(1, Math.ceil(L / new Set(pool.map(verbOf)).size));
-    const perVerb = {};
-    rev.forEach(k => perVerb[verbOf(k)] = (perVerb[verbOf(k)] || 0) + 1);
-    chosen = rev.slice();
-    const leftovers = [];
-    for (const x of rest) {
-      if (chosen.length >= L) break;
-      const v = verbOf(x.k);
-      if ((perVerb[v] || 0) < cap) { chosen.push(x.k); perVerb[v] = (perVerb[v] || 0) + 1; } else leftovers.push(x.k);
-    }
-    for (const k of leftovers) { if (chosen.length >= L) break; chosen.push(k); }
-  }
-  store.session = { sig: sessionSig(), deck: spreadVerbs(shuffle(chosen)).map(k => ({ k })), pos: 0, res: {}, reps: {}, n: chosen.length };
+  const chosen = L >= pool.length ? pool.slice() : balancedPick(pool, L);
+  store.session = { sig: sessionSig(), deck: spreadDeck(shuffle(chosen)).map(k => ({ k })), pos: 0, res: {}, reps: {}, n: chosen.length };
   save();
 }
 function S() {
@@ -2323,7 +2378,19 @@ document.addEventListener("click", e => {
 });
 
 /* ---------- onglets ---------- */
-function showTab(name) {
+async function showTab(name) {
+  if (name === "practice" && !$("tab-verbs").classList.contains("hidden") && draft.size) {
+    const s = editingId && findSet(editingId);
+    if (!s && await askConfirm("Tu as coché " + draft.size + " verbe(s) sans enregistrer de liste. T'entraîner avec cette sélection ?", "Oui, s'entraîner")) {
+      const name = $("setName").value.trim() || ("Liste " + (store.sets.length + 1));
+      editingId = Date.now().toString(36);
+      store.sets.push({ id: editingId, name, verbs: VERBS.map(v => v.inf).filter(i => draft.has(i)) });
+      save(); practiceSet(editingId); return;
+    }
+    if (s && settings.verbSet !== "set:" + s.id && await askConfirm("Tu modifiais la liste « " + s.name + " ». T'entraîner avec elle (au lieu de la sélection actuelle) ?", "Oui, cette liste")) {
+      practiceSet(s.id); return;
+    }
+  }
   for (const t of ["practice", "learn", "verbs", "stats"]) $("tab-" + t).classList.toggle("hidden", t !== name);
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
   openTensePop(false); openPersonPop(false);
@@ -2704,11 +2771,17 @@ function renderLearn() {
 }
 $("learnBox").addEventListener("click", e => {
   const b = e.target.closest(".lplay"); if (!b) return;
-  if (b.dataset.pers) { settings.persons = [6, 7]; persist(); renderPersonBtn(); showTab("practice"); nextQuestion({ noFocus: COARSE }); toast("Personnes : Pan, Pani, Państwo"); return; }
+  if (b.dataset.pers) {
+    const prevP = settings.persons.slice();
+    settings.persons = [6, 7]; persist(); renderPersonBtn(); showTab("practice"); nextQuestion({ noFocus: COARSE });
+    toastAction("Seulement : Pan, Pani, Państwo (liste « Personnes »).", "Annuler", () => { setPersons(prevP); nextQuestion({ noFocus: COARSE }); });
+    return;
+  }
   if (b.dataset.set) { settings.verbSet = b.dataset.set; persist(); buildVerbSel(); showTab("practice"); nextQuestion({ noFocus: COARSE }); toast("Verbes de mouvement"); return; }
+  const prevT = settings.tenses.slice();
   settings.tenses = [b.dataset.t]; persist(); renderTenseBtn();
   showTab("practice"); nextQuestion({ noFocus: COARSE });
-  toast("Temps : " + TENSE_BY_ID[b.dataset.t].fr);
+  toastAction("Seulement : " + TENSE_BY_ID[b.dataset.t].fr + " (liste « Temps »).", "Annuler", () => { setTenses(prevT); nextQuestion({ noFocus: COARSE }); });
 });
 
 /* ---------- affichage : 1 ou 2 colonnes ---------- */
@@ -3044,7 +3117,7 @@ $("bkImport").addEventListener("click", async () => {
 })();
 
 /* ---------- version ---------- */
-const APP_VERSION = "0.3.1", APP_DATE = "2026-12-11";
+const APP_VERSION = "0.3.2", APP_DATE = "2026-12-12";
 $("appVer").textContent = APP_VERSION;
 $("appDate").textContent = APP_DATE;
 

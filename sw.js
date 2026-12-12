@@ -1,5 +1,5 @@
 // Service worker : après la première visite, toute l'application fonctionne sans internet.
-const CACHE = "odmiana-v0.3.1";
+const CACHE = "odmiana-v0.3.2";
 const FILES = ["./", "index.html", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
